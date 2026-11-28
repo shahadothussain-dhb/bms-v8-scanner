@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BMS Live Barcode Scanner</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f6fc;color:#14213d;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}.wrap{max-width:620px;margin:0 auto;padding:16px}.card{background:#fff;border:1px solid #dce5f2;border-radius:18px;padding:16px;box-shadow:0 8px 28px rgba(20,50,90,.08)}h1{font-size:21px;margin:0 0 6px}.muted{color:#64748b;font-size:14px;line-height:1.45}.status{padding:10px 12px;border-radius:10px;background:#eff6ff;color:#1d4ed8;font-size:14px;margin:12px 0}.status.error{background:#fff1f2;color:#be123c}.status.ok{background:#ecfdf5;color:#047857}#reader{width:100%;overflow:hidden;border-radius:14px;background:#0b1220;min-height:180px}#reader video{width:100%!important;object-fit:cover!important}.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}button,select{font:inherit;border-radius:10px;padding:11px 13px;border:1px solid #cbd5e1;background:#fff;color:#172554}button.primary{background:#2563eb;color:white;border-color:#2563eb;flex:1}button:disabled{opacity:.5}input{font:inherit;width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:10px;margin-top:8px}.result{font-size:19px;font-weight:700;overflow-wrap:anywhere;padding:12px;background:#f1f5f9;border-radius:10px;margin-top:10px}.small{font-size:12px;color:#64748b;margin-top:12px}
+</style>
+</head>
+<body>
+<div class="wrap"><div class="card">
+<h1>Battery Barcode / QR Scanner</h1>
+<div class="muted">Allow camera access when Chrome asks. Point the rear camera at the battery barcode or QR code.</div>
+<div id="status" class="status">Preparing camera…</div>
+<div id="reader"></div>
+<div class="controls"><select id="cameraSelect" aria-label="Select camera" style="flex:1;min-width:160px"><option value="">Default rear camera</option></select><button id="torchBtn" type="button" disabled>Turn torch on</button></div>
+<div id="result" class="result" style="display:none"></div>
+<div class="controls"><button id="copyBtn" type="button" style="display:none">Copy SL No.</button><button id="rescanBtn" type="button" style="display:none">Scan again</button><button id="closeBtn" type="button">Close tab</button></div>
+<div class="small">If prompted, choose Allow for camera permission. Use Chrome directly, not an in-app preview.</div>
+</div></div>
+<script>
+let scanner=null, scanning=false, currentValue='', currentCameraId='', torchOn=false;
+const statusEl=document.getElementById('status');
+const setStatus=(m,kind='')=>{statusEl.textContent=m;statusEl.className='status '+kind;};
+const formats=[Html5QrcodeSupportedFormats.QR_CODE,Html5QrcodeSupportedFormats.CODE_128,Html5QrcodeSupportedFormats.CODE_39,Html5QrcodeSupportedFormats.CODE_93,Html5QrcodeSupportedFormats.CODABAR,Html5QrcodeSupportedFormats.EAN_13,Html5QrcodeSupportedFormats.EAN_8,Html5QrcodeSupportedFormats.UPC_A,Html5QrcodeSupportedFormats.UPC_E,Html5QrcodeSupportedFormats.ITF];
+async function startScan(cameraId){
+  try{
+    if(scanner){try{if(scanning)await scanner.stop();}catch(e){}try{await scanner.clear();}catch(e){}}
+    scanner=new Html5Qrcode('reader',{formatsToSupport:formats,verbose:false});
+    const camera=cameraId||{facingMode:'environment'};
+    await scanner.start(camera,{fps:12,qrbox:(w,h)=>({width:Math.floor(Math.min(w,h)*.84),height:Math.floor(Math.min(w,h)*.38)}),aspectRatio:1.45},onDecoded,()=>{});
+    scanning=true;currentCameraId=typeof cameraId==='string'?cameraId:'';
+    setStatus('Camera is active. Align the barcode or QR code inside the frame.','ok');
+    document.getElementById('torchBtn').disabled=false;
+  }catch(err){
+    scanning=false;
+    const name=err&&err.name?err.name:'';
+    let msg=err&&err.message?err.message:String(err);
+    if(name==='NotAllowedError'||/permission|denied|not allowed/i.test(msg))msg='Camera permission was denied. Open this page directly in Chrome and allow Camera permission for this website.';
+    else if(name==='NotFoundError')msg='No camera was found on this device.';
+    else if(name==='NotReadableError')msg='The camera is busy. Close other apps using the camera and try again.';
+    setStatus('Unable to open camera: '+msg,'error');
+    document.getElementById('torchBtn').disabled=true;
+  }
+}
+function onDecoded(decoded){
+  const v=String(decoded||'').trim();if(!v||currentValue)return;
+  currentValue=v;scanning=false;
+  try{scanner.stop();}catch(e){}
+  document.getElementById('result').style.display='block';
+  document.getElementById('result').textContent=v;
+  document.getElementById('copyBtn').style.display='inline-block';
+  document.getElementById('rescanBtn').style.display='inline-block';
+  document.getElementById('torchBtn').disabled=true;
+  setStatus('Barcode detected. Returning serial number to BMS…','ok');
+  if(window.opener){
+    window.opener.postMessage({type:'BMS_SERIAL_SCAN_RESULT',serial:v},'*');
+    setTimeout(()=>{setStatus('Serial number sent to BMS. You can close this tab.','ok');try{window.close();}catch(e){}},700);
+  }else setStatus('Scan complete. Copy the serial number and paste it into BMS.','ok');
+}
+document.getElementById('cameraSelect').addEventListener('change',e=>startScan(e.target.value||null));
+document.getElementById('torchBtn').addEventListener('click',async()=>{
+  if(!scanner||!scanning)return;
+  try{torchOn=!torchOn;await scanner.applyVideoConstraints({advanced:[{torch:torchOn}]});document.getElementById('torchBtn').textContent=torchOn?'Turn torch off':'Turn torch on';}
+  catch(e){torchOn=false;setStatus('Torch is not supported by this camera.','');}
+});
+document.getElementById('copyBtn').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(currentValue);setStatus('Serial number copied. Paste it into BMS if it was not returned automatically.','ok');}catch(e){setStatus('Select and copy the serial number shown above.','');}});
+document.getElementById('rescanBtn').addEventListener('click',()=>{currentValue='';document.getElementById('result').style.display='none';document.getElementById('copyBtn').style.display='none';document.getElementById('rescanBtn').style.display='none';startScan(currentCameraId||null);});
+document.getElementById('closeBtn').addEventListener('click',()=>window.close());
+(async()=>{
+  if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){setStatus('This page needs HTTPS and a browser with camera support.','error');return;}
+  try{const cams=await Html5Qrcode.getCameras();const sel=document.getElementById('cameraSelect');sel.innerHTML='';cams.forEach((c,i)=>{const o=document.createElement('option');o.value=c.id;o.textContent=c.label||('Camera '+(i+1));sel.appendChild(o);});const rear=cams.find(c=>/back|rear|environment|world/i.test(c.label||''))||cams[cams.length-1];if(rear){sel.value=rear.id;await startScan(rear.id);}else await startScan(null);}
+  catch(e){await startScan(null);}
+})();
+</script>
+</body></html>
